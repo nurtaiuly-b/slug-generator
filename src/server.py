@@ -1,7 +1,10 @@
 import os
 import re
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
+
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
 
 TRANSLIT = {
     "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
@@ -17,6 +20,13 @@ TRANSLIT = {
 
 GREETING = os.environ.get("GREETING", "hello")
 
+REQUESTS = Counter("http_requests_total", "Requests served, by method, route and status code.",
+                   ["method", "route", "code"])
+DURATION = Histogram("http_request_duration_seconds", "Time to answer a request, in seconds.",
+                     ["method", "route"])
+# A small fixed set: any other path is "unmatched", so random URLs cannot create new series.
+ROUTES = {"/", "/healthz", "/slug", "/metrics"}
+
 
 def slugify(text):
     text = text.lower()
@@ -27,27 +37,37 @@ def slugify(text):
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        start = time.perf_counter()
         url = urlparse(self.path)
+        code = self._route(url)
+        route = url.path if url.path in ROUTES else "unmatched"
+        REQUESTS.labels("GET", route, str(code)).inc()
+        DURATION.labels("GET", route).observe(time.perf_counter() - start)
+
+    def _route(self, url):
         if url.path == "/healthz":
-            self._send(200, "ok")
+            return self._send(200, "ok")
         elif url.path == "/":
-            self._send(200, f"{GREETING} from slug generator")
+            return self._send(200, f"{GREETING} from slug generator")
         elif url.path == "/slug":
             text = parse_qs(url.query).get("text", [""])[0]
             if not text.strip():
-                self._send(400, "text is required")
+                return self._send(400, "text is required")
             else:
-                self._send(200, slugify(text))
+                return self._send(200, slugify(text))
+        elif url.path == "/metrics":
+            return self._send(200, generate_latest(), CONTENT_TYPE_LATEST)
         else:
-            self._send(404, "not found")
+            return self._send(404, "not found")
 
-    def _send(self, code, text):
-        body = text.encode("utf-8")
+    def _send(self, code, text, ctype="text/plain; charset=utf-8"):
+        body = text if isinstance(text, bytes) else text.encode("utf-8")
         self.send_response(code)
-        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        return code
 
     def log_message(self, *args):
         pass

@@ -36,5 +36,15 @@ class TestService(unittest.TestCase):
         q = urllib.parse.quote("Актау Город")
         self.assertEqual(self.get(f"/slug?text={q}"), (200, "aktau-gorod"))
 
+    def test_metrics_count_by_route(self):
+        self.get("/healthz")
+        self.get("/no-such-page-42")
+        status, body = self.get("/metrics")
+        self.assertEqual(status, 200)
+        self.assertIn('http_requests_total{code="200",method="GET",route="/healthz"}', body)
+        self.assertIn('route="unmatched"', body)
+        self.assertNotIn("no-such-page-42", body)
+        self.assertIn("http_request_duration_seconds_bucket", body)
+
     def test_slug_empty_is_400(self):
         self.assertEqual(self.get("/slug?text=")[0], 400)
